@@ -447,6 +447,8 @@ enum venus_inst_modes {
  * @pic_struct:		bitstream progressive vs interlaced
  * @next_buf_last: a flag to mark next queued capture buffer as last
  * @drain_active:	Drain sequence is in progress
+ * @eos_buf:	DMA-backed end marker retained until decoder teardown
+ * @eos_dma:	Device address of the end marker
  * @flags:	bitmask flags describing current instance mode
  * @dpb_ids:	DPB buffer ID's
  */
@@ -518,6 +520,8 @@ struct venus_inst {
 	unsigned int pic_struct;
 	bool next_buf_last;
 	bool drain_active;
+	void *eos_buf;
+	dma_addr_t eos_dma;
 	enum venus_inst_modes flags;
 	struct ida dpb_ids;
 };

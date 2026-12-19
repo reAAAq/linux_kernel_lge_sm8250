@@ -4,6 +4,7 @@
  * Copyright (C) 2017 Linaro Ltd.
  */
 #include <linux/clk.h>
+#include <linux/dma-mapping.h>
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
 #include <linux/of.h>
@@ -548,17 +549,36 @@ static int vdec_subscribe_event(struct v4l2_fh *fh,
 
 #define VDEC_EOS_TAG U32_MAX
 
-static void vdec_prepare_eos(struct venus_inst *inst, struct hfi_frame_data *data)
+/*
+ * timelm ships VIDEO.VPU.1.0-00097. Match LG's zero-payload, 4 KiB
+ * mapped input for STOP. Keep the mapping valid across asynchronous
+ * empty-buffer completions, including a flush or a later drain.
+ */
+static int vdec_prepare_eos(struct venus_inst *inst, struct hfi_frame_data *data)
 {
-	if (IS_IRIS2(inst->core) && of_machine_is_compatible("lge,timelm"))
-		data->clnt_data = VDEC_EOS_TAG;
+	struct device *dev = inst->core->dev;
 
-	if (IS_IRIS2(inst->core) && is_fw_rev_or_older(inst->core, 1, 0, 87)) {
+	if (IS_IRIS2(inst->core) && of_machine_is_compatible("lge,timelm")) {
+		if (!inst->eos_buf) {
+			inst->eos_buf = dma_alloc_coherent(dev, SZ_4K,
+							   &inst->eos_dma, GFP_KERNEL);
+			if (!inst->eos_buf)
+				return -ENOMEM;
+		}
+		if (upper_32_bits(inst->eos_dma))
+			return -ERANGE;
+
+		data->device_addr = lower_32_bits(inst->eos_dma);
+		data->alloc_len = SZ_4K;
+		data->clnt_data = VDEC_EOS_TAG;
+	} else if (IS_IRIS2(inst->core) && is_fw_rev_or_older(inst->core, 1, 0, 87)) {
 		/* SC7280 can report 1.0.<hash> as 1.0.0. Keep NULL IRIS2-only. */
 		data->device_addr = 0;
 	} else {
 		data->device_addr = 0xdeadb000;
 	}
+
+	return 0;
 }
 
 static int
@@ -586,7 +606,9 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 		fdata.buffer_type = HFI_BUFFER_INPUT;
 		fdata.flags |= HFI_BUFFERFLAG_EOS;
 
-		vdec_prepare_eos(inst, &fdata);
+		ret = vdec_prepare_eos(inst, &fdata);
+		if (ret)
+			goto unlock;
 
 		ret = hfi_session_process_buf(inst, &fdata);
 
@@ -1775,6 +1797,8 @@ static int vdec_close(struct file *file)
 	vdec_pm_get(inst);
 	cancel_work_sync(&inst->delayed_process_work);
 	venus_close_common(inst, file);
+	if (inst->eos_buf)
+		dma_free_coherent(inst->core->dev, SZ_4K, inst->eos_buf, inst->eos_dma);
 	ida_destroy(&inst->dpb_ids);
 	vdec_pm_put(inst, false);
 
