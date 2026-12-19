@@ -13,6 +13,7 @@
 #include <linux/mhi.h>
 #include <linux/module.h>
 #include <linux/pci.h>
+#include <linux/property.h>
 #include <linux/pm_runtime.h>
 #include <linux/timer.h>
 #include <linux/workqueue.h>
@@ -401,6 +402,40 @@ static const struct mhi_pci_dev_info mhi_qcom_sdx65_info = {
 	.bar_num = MHI_PCI_DEFAULT_BAR_NUM,
 	.dma_data_width = 32,
 	.sideband_wake = false,
+};
+
+/*
+ * Some soldered SDX55M devices share the subsystem ID of the self-booting
+ * SC8280XP CRD modem. Only opt in on an explicitly described endpoint.
+ * The LG V60 path stages its own SBL and exposes the SBL and QRTR channels.
+ */
+static const struct mhi_channel_config sdx55m_host_channels[] = {
+	MHI_CHANNEL_CONFIG_UL_SBL(2, "SAHARA", 32, 0),
+	MHI_CHANNEL_CONFIG_DL_SBL(3, "SAHARA", 32, 0),
+	MHI_CHANNEL_CONFIG_UL(20, "IPCR", 16, 0),
+	MHI_CHANNEL_CONFIG_DL(21, "IPCR", 16, 0),
+};
+
+static struct mhi_event_config sdx55m_host_events[] = {
+	MHI_EVENT_CONFIG_CTRL(0, 128),
+};
+
+static const struct mhi_controller_config sdx55m_host_config = {
+	.max_channels = 128,
+	.timeout_ms = 10000,
+	.num_channels = ARRAY_SIZE(sdx55m_host_channels),
+	.ch_cfg = sdx55m_host_channels,
+	.num_events = ARRAY_SIZE(sdx55m_host_events),
+	.event_cfg = sdx55m_host_events,
+};
+
+static const struct mhi_pci_dev_info sdx55m_host_info = {
+	.name = "qcom-sdx55m-host",
+	.fw = "qcom/sdx55m/sbl1.mbn",
+	.config = &sdx55m_host_config,
+	.bar_num = MHI_PCI_DEFAULT_BAR_NUM,
+	.dma_data_width = 32,
+	.mru_default = 32768,
 };
 
 static const struct mhi_pci_dev_info mhi_qcom_sdx55_info = {
@@ -1352,6 +1387,10 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	struct mhi_controller *mhi_cntrl;
 	unsigned int dma_data_width;
 	int err;
+
+	if (info == &mhi_foxconn_sdx55_info &&
+	    device_property_read_bool(&pdev->dev, "qcom,flashless"))
+		info = &sdx55m_host_info;
 
 	dev_info(&pdev->dev, "MHI PCI device found: %s\n", info->name);
 
