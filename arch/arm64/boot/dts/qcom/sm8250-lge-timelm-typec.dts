@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/* Separate USB2 Type-C role negotiation from SuperSpeed, DP and DS3. */
+#include "sm8250-lge-timelm-otg.dts"
+#include <dt-bindings/usb/pd.h>
+
+&pm8150b_vbus {
+	regulator-min-microamp = <500000>;
+	regulator-max-microamp = <500000>;
+	status = "okay";
+};
+
+&pm8150b_typec {
+	vdd-pdphy-supply = <&vreg_l2a_3p1>;
+	status = "okay";
+
+	connector {
+		compatible = "usb-c-connector";
+		power-role = "dual";
+		data-role = "dual";
+		try-power-role = "sink";
+		op-sink-microwatt = <2500000>;
+		source-pdos = <PDO_FIXED(5000, 500, PDO_FIXED_DUAL_ROLE |
+					 PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+		sink-pdos = <PDO_FIXED(5000, 500, PDO_FIXED_DUAL_ROLE |
+				       PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+
+		port {
+			timelm_usb2: endpoint {
+				remote-endpoint = <&usb_1_dwc3_hs_out>;
+			};
+		};
+	};
+};
+
+&usb_1_dwc3_hs_out {
+	remote-endpoint = <&timelm_usb2>;
+};

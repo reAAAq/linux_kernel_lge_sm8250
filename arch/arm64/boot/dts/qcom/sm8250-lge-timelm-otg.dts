@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/* DWC3 role switch only. Do not source VBUS or switch the SBU lines here. */
+#include "sm8250-lge-timelm.dts"
+
+&usb_1_dwc3 {
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	maximum-speed = "high-speed";
+};
