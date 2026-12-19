@@ -441,6 +441,16 @@
 	status = "okay";
 };
 
+&camcc {
+	status = "okay";
+};
+
+&camss {
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+	status = "okay";
+};
+
 &cdsp {
 	firmware-name = "qcom/sm8250/lge/timelm/cdsp.mdt";
 	status = "okay";
