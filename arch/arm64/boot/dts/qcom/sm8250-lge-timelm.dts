@@ -312,6 +312,13 @@
 	 */
 	gpio-reserved-ranges = <28 4>, <40 4>;
 
+	wlc_detached: wlc-detached-state {
+		pins = "gpio11";
+		function = "gpio";
+		bias-pull-up;
+		input-enable;
+	};
+
 	ts_int_default: ts-int-default-state {
 		/delete-property/ bias-disable;
 		pins = "gpio39";
@@ -566,6 +573,17 @@
 	light-sensor@39 {
 		compatible = "ams,tmd4907";
 		reg = <0x39>;
+	};
+
+	wireless-charger@61 {
+		compatible = "idt,p9222";
+		reg = <0x61>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlc_detached>;
+		detached-gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
+		disable-gpios = <&pm8150b_gpios 2 GPIO_ACTIVE_HIGH>;
+		usb-supply = <&pm8150b_charger>;
+		battery-supply = <&pm8150b_fg>;
 	};
 };
 
