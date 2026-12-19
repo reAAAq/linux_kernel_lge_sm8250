@@ -4,6 +4,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/err.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
@@ -178,6 +179,7 @@ struct pmic_typec_port {
 
 	int				cc;
 	bool				debouncing_cc;
+	bool				resample_cc;
 	struct delayed_work		cc_debounce_dwork;
 
 	spinlock_t			lock;	/* Register atomicity */
@@ -223,11 +225,17 @@ static void qcom_pmic_typec_port_cc_debounce(struct work_struct *work)
 {
 	struct pmic_typec_port *pmic_typec_port =
 		container_of(work, struct pmic_typec_port, cc_debounce_dwork.work);
+	struct tcpm_port *port;
 	unsigned long flags;
 
 	spin_lock_irqsave(&pmic_typec_port->lock, flags);
-	pmic_typec_port->debouncing_cc = false;
+	WRITE_ONCE(pmic_typec_port->debouncing_cc, false);
+	port = pmic_typec_port->resample_cc ? pmic_typec_port->tcpm_port : NULL;
+	pmic_typec_port->resample_cc = false;
 	spin_unlock_irqrestore(&pmic_typec_port->lock, flags);
+
+	if (port)
+		tcpm_cc_change(port);
 
 	dev_dbg(pmic_typec_port->dev, "Debounce cc complete\n");
 }
@@ -256,7 +264,9 @@ static irqreturn_t pmic_typec_port_isr(int irq, void *dev_id)
 		break;
 	case PMIC_TYPEC_CC_STATE_IRQ:
 	case PMIC_TYPEC_ATTACH_DETACH_IRQ:
-		if (!pmic_typec_port->debouncing_cc)
+		if (pmic_typec_port->debouncing_cc)
+			pmic_typec_port->resample_cc = true;
+		else
 			cc_change = true;
 		break;
 	}
@@ -376,7 +386,7 @@ static int qcom_pmic_typec_port_get_cc(struct tcpc_dev *tcpc,
 
 	attached = !!(misc & CC_ATTACHED);
 
-	if (pmic_typec_port->debouncing_cc) {
+	if (READ_ONCE(pmic_typec_port->debouncing_cc)) {
 		ret = -EBUSY;
 		goto done;
 	}
@@ -450,9 +460,9 @@ done:
 
 static void qcom_pmic_set_cc_debounce(struct pmic_typec_port *pmic_typec_port)
 {
-	pmic_typec_port->debouncing_cc = true;
-	schedule_delayed_work(&pmic_typec_port->cc_debounce_dwork,
-			      msecs_to_jiffies(2));
+	WRITE_ONCE(pmic_typec_port->debouncing_cc, true);
+	mod_delayed_work(system_wq, &pmic_typec_port->cc_debounce_dwork,
+			 msecs_to_jiffies(2));
 }
 
 static int qcom_pmic_typec_port_set_cc(struct tcpc_dev *tcpc,
@@ -615,6 +625,13 @@ static int qcom_pmic_typec_port_start_toggling(struct tcpc_dev *tcpc,
 	ret = regmap_write(pmic_typec_port->regmap,
 			   pmic_typec_port->base + TYPEC_MODE_CFG_REG,
 			   mode);
+	/*
+	 * A cable present at boot may stay attached across the toggle.
+	 * TCPM resets the initial CC sample during PORT_RESET, and hardware
+	 * need not generate another edge. Sample once after debounce.
+	 */
+	if (!ret && (misc & CC_ATTACHED))
+		pmic_typec_port->resample_cc = true;
 done:
 	spin_unlock_irqrestore(&pmic_typec_port->lock, flags);
 
@@ -677,7 +694,8 @@ static int qcom_pmic_typec_port_start(struct pmic_typec *tcpm,
 	if (ret)
 		goto done;
 
-	pmic_typec_port->tcpm_port = tcpm_port;
+	scoped_guard(spinlock_irqsave, &pmic_typec_port->lock)
+		pmic_typec_port->tcpm_port = tcpm_port;
 
 	for (i = 0; i < pmic_typec_port->nr_irqs; i++)
 		enable_irq(pmic_typec_port->irq_data[i].irq);
@@ -693,6 +711,8 @@ static void qcom_pmic_typec_port_stop(struct pmic_typec *tcpm)
 
 	for (i = 0; i < pmic_typec_port->nr_irqs; i++)
 		disable_irq(pmic_typec_port->irq_data[i].irq);
+
+	disable_delayed_work_sync(&pmic_typec_port->cc_debounce_dwork);
 }
 
 int qcom_pmic_typec_port_probe(struct platform_device *pdev,
@@ -730,8 +750,10 @@ int qcom_pmic_typec_port_probe(struct platform_device *pdev,
 	pmic_typec_port->nr_irqs = res->nr_irqs;
 	pmic_typec_port->irq_data = irq_data;
 	spin_lock_init(&pmic_typec_port->lock);
-	INIT_DELAYED_WORK(&pmic_typec_port->cc_debounce_dwork,
-			  qcom_pmic_typec_port_cc_debounce);
+	ret = devm_delayed_work_autocancel(dev, &pmic_typec_port->cc_debounce_dwork,
+					   qcom_pmic_typec_port_cc_debounce);
+	if (ret)
+		return ret;
 
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
