@@ -452,7 +452,8 @@
 };
 
 &venus {
-	status = "disabled";
+	firmware-name = "qcom/sm8250/lge/timelm/venus.mdt";
+	status = "okay";
 };
 
 &pcie0 {
