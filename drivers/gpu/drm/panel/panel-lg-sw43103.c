@@ -3,11 +3,14 @@
 
 #include <linux/backlight.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/gpio/consumer.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
@@ -22,6 +25,10 @@ static bool keep_power;
 module_param(keep_power, bool, 0644);
 MODULE_PARM_DESC(keep_power, "Keep panel supplies on during display blanking");
 
+/* The PV panel uses a 60 Hz refresh and a big-endian, 11-bit DBV. */
+#define SW43103_FRAME_US	DIV_ROUND_UP(USEC_PER_SEC, 60)
+#define SW43103_MIN_DBV		5
+
 struct sw43103 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
@@ -31,6 +38,13 @@ struct sw43103 {
 	struct gpio_desc *enable_gpio;
 	struct drm_dsc_config dsc;
 	struct mutex lock; /* Serialize DCS commands with the backlight and LP mode. */
+	struct delayed_work bl_work;
+	ktime_t bl_sent_at;
+	int bl_sent;
+	u16 bl_target;
+	unsigned int bl_requests;
+	unsigned int bl_writes;
+	unsigned int bl_errors;
 	unsigned int lp_mode;
 	bool active;
 	bool retained;
@@ -213,6 +227,8 @@ static int sw43103_enable(struct drm_panel *panel)
 	}
 done:
 	ctx->active = !ret;
+	ctx->bl_sent = -1;
+	ctx->bl_target = 0;
 	ctx->lp_mode = 0;
 	mutex_unlock(&ctx->lock);
 
@@ -226,6 +242,7 @@ static int sw43103_disable(struct drm_panel *panel)
 
 	mutex_lock(&ctx->lock);
 	ctx->active = false;
+	cancel_delayed_work(&ctx->bl_work);
 	if (READ_ONCE(keep_power) && !ctx->shutting_down && !ctx->lp_mode &&
 	    !mipi_dsi_dcs_set_display_off(ctx->dsi)) {
 		msleep(20);
@@ -282,18 +299,68 @@ static int sw43103_get_modes(struct drm_panel *panel,
 	return drm_connector_helper_get_modes_fixed(connector, &sw43103_mode);
 }
 
+/* Called under ctx->lock. Keep the first level and blanking synchronous. */
+static int sw43103_update_dbv(struct sw43103 *ctx)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	unsigned long flags = dsi->mode_flags;
+	s64 elapsed;
+	int ret;
+
+	if (!ctx->active || ctx->bl_target == ctx->bl_sent)
+		return 0;
+
+	if (ctx->bl_sent > 0 && ctx->bl_target) {
+		elapsed = ktime_us_delta(ktime_get(), ctx->bl_sent_at);
+		if (elapsed < SW43103_FRAME_US) {
+			/* Keep the original deadline, but send the newest value. */
+			schedule_delayed_work(&ctx->bl_work,
+				usecs_to_jiffies(SW43103_FRAME_US - elapsed));
+			return 0;
+		}
+	}
+
+	/*
+	 * LG sends Write Display Brightness in HS while the command-mode
+	 * panel is streaming DSC frames. Only the initialization and power
+	 * commands need LP. Restore the flags even on transfer failure.
+	 */
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, ctx->bl_target);
+	dsi->mode_flags = flags;
+	if (ret) {
+		ctx->bl_errors++;
+		dev_err_ratelimited(&dsi->dev, "brightness transfer failed: %d\n", ret);
+		return ret;
+	}
+
+	ctx->bl_sent_at = ktime_get();
+	ctx->bl_sent = ctx->bl_target;
+	ctx->bl_writes++;
+	return 0;
+}
+
+static void sw43103_bl_work(struct work_struct *work)
+{
+	struct sw43103 *ctx = container_of(to_delayed_work(work), struct sw43103, bl_work);
+
+	guard(mutex)(&ctx->lock);
+	if (ctx->bl_target)
+		sw43103_update_dbv(ctx);
+}
+
 static int sw43103_backlight_update_status(struct backlight_device *bl)
 {
 	struct sw43103 *ctx = bl_get_data(bl);
 	u16 brightness = backlight_get_brightness(bl);
-	int ret = 0;
 
-	mutex_lock(&ctx->lock);
-	if (ctx->active)
-		ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness);
-	mutex_unlock(&ctx->lock);
+	guard(mutex)(&ctx->lock);
+	ctx->bl_requests++;
+	ctx->bl_target = brightness ? max_t(u16, brightness, SW43103_MIN_DBV) : 0;
+	if (!brightness)
+		cancel_delayed_work(&ctx->bl_work);
 
-	return ret;
+	return sw43103_update_dbv(ctx);
 }
 
 static const struct backlight_ops sw43103_backlight_ops = {
@@ -369,9 +436,22 @@ static ssize_t dcs_power_mode_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(dcs_power_mode);
 
+static ssize_t brightness_stats_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct sw43103 *ctx = dev_get_drvdata(dev);
+
+	guard(mutex)(&ctx->lock);
+	return sysfs_emit(buf, "requests=%u writes=%u errors=%u target=%u sent=%d\n",
+			  ctx->bl_requests, ctx->bl_writes, ctx->bl_errors,
+			  ctx->bl_target, ctx->bl_sent);
+}
+static DEVICE_ATTR_RO(brightness_stats);
+
 static struct attribute *sw43103_attrs[] = {
 	&dev_attr_low_power_mode.attr,
 	&dev_attr_dcs_power_mode.attr,
+	&dev_attr_brightness_stats.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(sw43103);
@@ -402,6 +482,11 @@ static int sw43103_probe(struct mipi_dsi_device *dsi)
 
 	ctx->dsi = dsi;
 	mutex_init(&ctx->lock);
+	ctx->bl_sent = -1;
+	ret = devm_delayed_work_autocancel(dev, &ctx->bl_work, sw43103_bl_work);
+	if (ret)
+		return ret;
+
 	ctx->vddi = devm_regulator_get(dev, "vddi");
 	if (IS_ERR(ctx->vddi))
 		return dev_err_probe(dev, PTR_ERR(ctx->vddi), "failed to get VDDI\n");
