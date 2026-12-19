@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/* Separate bring-up target. QMI LOC is behind SDX55M, not the sensor DSP. */
+#include "sm8250-lge-timelm.dts"
+
+/* LG routes PCIe2 to SPIs 832..863 through the SETSPI alias. */
+&intc {
+	msi-controller;
+	mbi-ranges = <864 32>;
+	mbi-alias = <0x0 0x17a10000>;
+};
+
+&tlmm {
+	timelm_mdm_status: ap2mdm-status-state {
+		pins = "gpio56";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-high;
+	};
+
+	timelm_mdm_errfatal: ap2mdm-errfatal-state {
+		pins = "gpio57";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-low;
+	};
+};
+
+&pcie2 {
+	msi-map = <0x0 &intc 0x0 0x1000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie2_default_state &mdm2ap_default
+		     &timelm_mdm_errfatal &timelm_mdm_status>;
+	status = "okay";
+
+	pcie@0 {
+		modem@0 {
+			compatible = "pci17cb,306";
+			reg = <0x10000 0 0 0 0>;
+			qcom,flashless;
+		};
+	};
+};
+
+&pcie2_phy {
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+	status = "okay";
+};
