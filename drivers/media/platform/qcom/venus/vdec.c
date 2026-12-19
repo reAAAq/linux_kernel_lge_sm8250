@@ -6,6 +6,7 @@
 #include <linux/clk.h>
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
@@ -545,8 +546,13 @@ static int vdec_subscribe_event(struct v4l2_fh *fh,
 	}
 }
 
+#define VDEC_EOS_TAG U32_MAX
+
 static void vdec_prepare_eos(struct venus_inst *inst, struct hfi_frame_data *data)
 {
+	if (IS_IRIS2(inst->core) && of_machine_is_compatible("lge,timelm"))
+		data->clnt_data = VDEC_EOS_TAG;
+
 	if (IS_IRIS2(inst->core) && is_fw_rev_or_older(inst->core, 1, 0, 87)) {
 		/* SC7280 can report 1.0.<hash> as 1.0.0. Keep NULL IRIS2-only. */
 		data->device_addr = 0;
@@ -1421,6 +1427,10 @@ static void vdec_buf_done(struct venus_inst *inst, unsigned int buf_type,
 	unsigned int type;
 
 	vdec_pm_touch(inst);
+
+	/* Internal EOS is not a vb2 buffer, in particular not input slot 0. */
+	if (buf_type == HFI_BUFFER_INPUT && tag == VDEC_EOS_TAG)
+		return;
 
 	if (buf_type == HFI_BUFFER_INPUT)
 		type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
