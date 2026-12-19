@@ -909,6 +909,14 @@ config INPUT_SOC_BUTTON_ARRAY
 	  To compile this driver as a module, choose M here: the
 	  module will be called soc_button_array.
 
+config INPUT_DW7800
+	tristate "Dongwoon DW7800 haptic feedback"
+	depends on I2C
+	select INPUT_FF_MEMLESS
+	help
+	  Enable rumble feedback via the DW7800 I2C haptic controller
+	  and the 3 V actuator on the LG V60.
+
 config INPUT_DRV260X_HAPTICS
 	tristate "TI DRV260X haptics support"
 	depends on INPUT && I2C
