@@ -545,6 +545,16 @@ static int vdec_subscribe_event(struct v4l2_fh *fh,
 	}
 }
 
+static void vdec_prepare_eos(struct venus_inst *inst, struct hfi_frame_data *data)
+{
+	if (IS_IRIS2(inst->core) && is_fw_rev_or_older(inst->core, 1, 0, 87)) {
+		/* SC7280 can report 1.0.<hash> as 1.0.0. Keep NULL IRIS2-only. */
+		data->device_addr = 0;
+	} else {
+		data->device_addr = 0xdeadb000;
+	}
+}
+
 static int
 vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 {
@@ -570,15 +580,7 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 		fdata.buffer_type = HFI_BUFFER_INPUT;
 		fdata.flags |= HFI_BUFFERFLAG_EOS;
 
-		/* Send NULL EOS addr for only IRIS2 (SM8250),for firmware <= 1.0.87.
-		 * SC7280 also reports "1.0.<hash>" parsed as 1.0.0; restricting to IRIS2
-		 * avoids misapplying this quirk and breaking VP9 decode on SC7280.
-		 */
-
-		if (IS_IRIS2(inst->core) && is_fw_rev_or_older(inst->core, 1, 0, 87))
-			fdata.device_addr = 0;
-		else
-			fdata.device_addr = 0xdeadb000;
+		vdec_prepare_eos(inst, &fdata);
 
 		ret = hfi_session_process_buf(inst, &fdata);
 
