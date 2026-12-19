@@ -559,6 +559,16 @@
 	clock-frequency = <1000000>;
 };
 
+&i2c4 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	light-sensor@39 {
+		compatible = "ams,tmd4907";
+		reg = <0x39>;
+	};
+};
+
 /* The Cirrus amplifiers on the Sony reference board are absent here. */
 &i2c2 {
 	status = "disabled";
