@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/* Experimental Type-C / DP boot target. Keep the ECM-only DTB for recovery. */
+#include "sm8250-lge-timelm.dts"
+#include <dt-bindings/usb/pd.h>
+
+&pm8150b_vbus {
+	regulator-min-microamp = <500000>;
+	regulator-max-microamp = <500000>;
+	status = "okay";
+};
+
+&pm8150b_typec {
+	vdd-pdphy-supply = <&vreg_l2a_3p1>;
+	status = "okay";
+
+	connector {
+		compatible = "usb-c-connector";
+		power-role = "dual";
+		data-role = "dual";
+		try-power-role = "sink";
+		self-powered;
+		op-sink-microwatt = <2500000>;
+		source-pdos = <PDO_FIXED(5000, 500, PDO_FIXED_DUAL_ROLE |
+					  PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+		sink-pdos = <PDO_FIXED(5000, 500, PDO_FIXED_DUAL_ROLE |
+					PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+
+		altmodes {
+			displayport {
+				svid = /bits/ 16 <0xff01>;
+				vdo = <0x00001c46>;
+			};
+		};
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				timelm_hs: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				timelm_ss: endpoint {
+					remote-endpoint = <&usb_1_qmpphy_out>;
+				};
+			};
+
+			port@2 {
+				reg = <2>;
+				timelm_sbu: endpoint {
+					remote-endpoint = <&timelm_aux>;
+				};
+			};
+		};
+	};
+};
+
+&usb_1_dwc3 {
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	/* Keep the native speed. Forcing Gen1 on this DWC31 uses LLUCTL
+	 * at 0xd024 outside the SM8250 core resource (size 0xcd00).
+	 */
+};
+
+&usb_1_dwc3_hs_out {
+	remote-endpoint = <&timelm_hs>;
+};
+
+&usb_1_qmpphy {
+	orientation-switch;
+};
+
+&usb_1_qmpphy_out {
+	remote-endpoint = <&timelm_ss>;
+};
+
+&usb_1_qmpphy_dp_in {
+	remote-endpoint = <&mdss_dp_out>;
+};
+
+&mdss_dp {
+	status = "okay";
+};
+
+&mdss_dp_out {
+	data-lanes = <0 1>;
+	remote-endpoint = <&usb_1_qmpphy_dp_in>;
+};
+
+/ {
+	typec-mux {
+		compatible = "lge,timelm-sbu";
+		mode-switch;
+		enable-gpios = <&tlmm 84 GPIO_ACTIVE_LOW>;
+		uart-select-gpios = <&tlmm 62 GPIO_ACTIVE_HIGH>;
+		aux-select-gpios = <&tlmm 50 GPIO_ACTIVE_HIGH>;
+
+		port {
+			timelm_aux: endpoint {
+				remote-endpoint = <&timelm_sbu>;
+			};
+		};
+	};
+};

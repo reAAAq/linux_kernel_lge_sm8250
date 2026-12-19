@@ -352,6 +352,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-lge-timelm-camera.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-lge-timelm-otg.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-lge-timelm-sdx55.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-lge-timelm-typec.dtb
+dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-lge-timelm-usb-c.dtb
 dtb-$(CONFIG_ARCH_QCOM) += sm8250-lenovo-q706f.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-mtp.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-oneplus-instantnoodlep.dtb
