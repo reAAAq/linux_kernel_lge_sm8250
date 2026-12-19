@@ -564,6 +564,11 @@
 		sound-name-prefix = "Right";
 		#sound-dai-cells = <0>;
 	};
+
+	haptics@59 {
+		compatible = "dongwoon,dw7800";
+		reg = <0x59>;
+	};
 };
 
 &q6afedai {
