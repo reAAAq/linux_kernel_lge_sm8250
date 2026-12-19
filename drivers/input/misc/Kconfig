@@ -909,6 +909,12 @@ config INPUT_SOC_BUTTON_ARRAY
 	  To compile this driver as a module, choose M here: the
 	  module will be called soc_button_array.
 
+config INPUT_LGE_DS3
+	tristate "LG Dual Screen 3 accessory detection"
+	depends on IIO && REGULATOR && GPIOLIB && OF
+	help
+	  Report SW_DOCK on a Hall event with a matching accessory ID.
+
 config INPUT_DW7800
 	tristate "Dongwoon DW7800 haptic feedback"
 	depends on I2C
