@@ -9,6 +9,13 @@ config SENSORS_LIS3LV02D
 	tristate
 	depends on INPUT
 
+config ET713
+	tristate "Egis ET713 fingerprint sensor power control"
+	depends on GPIOLIB && REGULATOR && PM && OF
+	help
+	  Manage the supply, reset and interrupt line of the Egis ET713.
+	  Fingerprint matching requires a separate trusted service.
+
 config AD525X_DPOT
 	tristate "Analog Devices Digital Potentiometers"
 	depends on (I2C || SPI) && SYSFS
