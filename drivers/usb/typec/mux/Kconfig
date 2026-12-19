@@ -95,4 +95,11 @@ config TYPEC_MUX_WCD939X_USBSS
 	  common USB Type-C connector.
 	  If compiled as a module, the module will be named wcd939x-usbss.
 
+config TYPEC_MUX_TIMELM
+	tristate "LG V60 DisplayPort AUX routing"
+	depends on GPIOLIB
+	help
+	  Select the LG V60 board's SBU and DisplayPort AUX signal path.
+	  This driver does not enable the factory debug UART.
+
 endmenu
