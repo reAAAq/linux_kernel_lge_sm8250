@@ -580,6 +580,13 @@ config ST_UVIS25_SPI
 	depends on ST_UVIS25
 	select REGMAP_SPI
 
+config TCS3407
+	tristate "ams TCS3407/TMD4907 ambient light sensor"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Enable support for the ams TCS3407/TMD4907 ambient light sensor.
+
 config TCS3414
 	tristate "TAOS TCS3414 digital color sensor"
 	depends on I2C
