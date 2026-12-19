@@ -11,8 +11,6 @@
  * SoC / regulator skeleton reused from sm8250-sony-xperia-edo (same PMIC
  * stack and matching reserved-memory layout as kona-timelm_common.dtsi).
  *
- * Status: bring-up draft — USB gadget + UFS + SW43103 DRM panel + keys.
- *         Audio/remoteproc/smp2p left disabled.
  */
 
 /dts-v1/;
@@ -413,17 +411,19 @@
 	/delete-node/ regulators-2;
 };
 
-/* Avoid remoteproc firmware waits hanging early boot */
 &adsp {
-	status = "disabled";
+	firmware-name = "qcom/sm8250/lge/timelm/adsp.mdt";
+	status = "okay";
 };
 
 &cdsp {
-	status = "disabled";
+	firmware-name = "qcom/sm8250/lge/timelm/cdsp.mdt";
+	status = "okay";
 };
 
 &slpi {
-	status = "disabled";
+	firmware-name = "qcom/sm8250/lge/timelm/slpi.mdt";
+	status = "okay";
 };
 
 &venus {
@@ -504,13 +504,13 @@
 };
 
 &{/smp2p-adsp} {
-	status = "disabled";
+	status = "okay";
 };
 
 &{/smp2p-cdsp} {
-	status = "disabled";
+	status = "okay";
 };
 
 &{/smp2p-slpi} {
-	status = "disabled";
+	status = "okay";
 };
