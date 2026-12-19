@@ -37,6 +37,27 @@
 	qcom,msm-id = <356 0x20001>; /* SM8250 v2.1 — matches boot FDT idx0 */
 	qcom,board-id = <0x000C0208 0>;
 
+	fp_vdd: regulator-fingerprint {
+		compatible = "regulator-fixed";
+		regulator-name = "fingerprint_sensor_vdd";
+		vin-supply = <&vreg_bob>;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&tlmm 26 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <135>;
+	};
+
+	fingerprint {
+		compatible = "egistec,et713";
+		vcc-supply = <&fp_vdd>;
+		reset-gpios = <&tlmm 10 GPIO_ACTIVE_LOW>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <23 IRQ_TYPE_EDGE_RISING>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fingerprint_irq>;
+	};
+
 	wcd938x: audio-codec {
 		compatible = "qcom,wcd9380-codec";
 
@@ -311,6 +332,14 @@
 	 * Replace Sony edo <40 4>, <52 4> — unreserved 28-31 may hang TLMM probe.
 	 */
 	gpio-reserved-ranges = <28 4>, <40 4>;
+
+	fingerprint_irq: fingerprint-irq-state {
+		pins = "gpio23";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		input-enable;
+	};
 
 	wlc_detached: wlc-detached-state {
 		pins = "gpio11";
