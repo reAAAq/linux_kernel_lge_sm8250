@@ -553,6 +553,12 @@
 	status = "okay";
 };
 
+
+&i2c1 {
+	/* PN553 on QUP1, GPIO6 VEN, GPIO110 FWDL and GPIO111 IRQ. */
+	clock-frequency = <1000000>;
+};
+
 /* The Cirrus amplifiers on the Sony reference board are absent here. */
 &i2c2 {
 	status = "disabled";
