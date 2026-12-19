@@ -75,6 +75,8 @@
 		energy-full-design-microwatt-hours = <19250000>;
 		voltage-min-design-microvolt = <3400000>;
 		voltage-max-design-microvolt = <4450000>;
+		constant-charge-voltage-max-microvolt = <4400000>;
+		constant-charge-current-max-microamp = <1000000>;
 	};
 
 	/*
@@ -288,6 +290,7 @@
 	gpio-reserved-ranges = <28 4>, <40 4>;
 
 	ts_int_default: ts-int-default-state {
+		/delete-property/ bias-disable;
 		pins = "gpio39";
 		function = "gpio";
 		drive-strength = <2>;
