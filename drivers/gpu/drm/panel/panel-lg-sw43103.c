@@ -5,6 +5,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
 
@@ -16,13 +17,24 @@
 
 #include <video/mipi_display.h>
 
+/* Diagnostic fallback for panels that cannot resume after rail removal. */
+static bool keep_power;
+module_param(keep_power, bool, 0644);
+MODULE_PARM_DESC(keep_power, "Keep panel supplies on during display blanking");
+
 struct sw43103 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
-	struct regulator_bulk_data supplies[2];
+	struct regulator *vddi;
+	struct regulator *vpnl;
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *enable_gpio;
 	struct drm_dsc_config dsc;
+	struct mutex lock; /* Serialize DCS commands with the backlight and LP mode. */
+	unsigned int lp_mode;
+	bool active;
+	bool retained;
+	bool shutting_down;
 };
 
 static inline struct sw43103 *to_sw43103(struct drm_panel *panel)
@@ -34,11 +46,13 @@ static void sw43103_reset(struct sw43103 *ctx)
 {
 	/* Downstream sequence: high 10 ms, low 2 ms, high 10 ms. */
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
-	msleep(10);
+	usleep_range(10000, 10100);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	usleep_range(2000, 3000);
+	usleep_range(2000, 2100);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
-	msleep(10);
+	usleep_range(10000, 10100);
+	/* Additional settle time in the downstream panel reset callback. */
+	usleep_range(5000, 5100);
 }
 
 static int sw43103_program(struct sw43103 *ctx)
@@ -49,7 +63,6 @@ static int sw43103_program(struct sw43103 *ctx)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0xa1);
 	mipi_dsi_dcs_set_column_address_multi(&dsi_ctx, 0, 1079);
 	mipi_dsi_dcs_set_page_address_multi(&dsi_ctx, 0, 2459);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x30, 0x00, 0x00, 0x09, 0x9b);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x31, 0x00, 0x00, 0x04, 0x37);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x35, 0x00);
@@ -98,57 +111,154 @@ static int sw43103_program(struct sw43103 *ctx)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0xa2);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb7, 0x30, 0x0f, 0x0f, 0x00, 0x10);
 
-	/* Lineage sends the DSC PPS in HS mode before enabling the display. */
+	/* The PV timing@0 ON table ends with Display On and a 20 ms wait. */
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 20);
+	if (dsi_ctx.accum_err)
+		return dsi_ctx.accum_err;
+
+	/* dsi_display_enable() sends the PPS in HS mode after the ON table. */
 	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
-	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 20);
-
 	return dsi_ctx.accum_err;
 }
 
+static void sw43103_reset_off(struct sw43103 *ctx)
+{
+	usleep_range(5000, 5100);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	usleep_range(10000, 10100);
+}
+
+static void sw43103_power_off(struct sw43103 *ctx)
+{
+	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
+	usleep_range(5000, 5100);
+	regulator_set_load(ctx->vpnl, 0);
+	regulator_disable(ctx->vpnl);
+	usleep_range(10000, 10100);
+	regulator_set_load(ctx->vddi, 80);
+	regulator_disable(ctx->vddi);
+	usleep_range(5000, 5100);
+}
+
+/* Power the rails before the DSI host brings its lanes to LP-11. */
 static int sw43103_prepare(struct drm_panel *panel)
 {
 	struct sw43103 *ctx = to_sw43103(panel);
 	int ret;
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
-	if (ret)
-		return ret;
-
-	msleep(20);
-	gpiod_set_value_cansleep(ctx->enable_gpio, 1);
-	msleep(10);
-	sw43103_reset(ctx);
-
-	ret = sw43103_program(ctx);
-	if (!ret)
+	if (ctx->retained)
 		return 0;
 
-	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
-	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	ret = regulator_set_load(ctx->vddi, 62000);
+	if (ret < 0)
+		return ret;
+
+	ret = regulator_enable(ctx->vddi);
+	if (ret)
+		goto idle_vddi;
+
+	usleep_range(20000, 20100);
+	ret = regulator_set_load(ctx->vpnl, 857000);
+	if (ret < 0)
+		goto disable_vddi;
+
+	ret = regulator_enable(ctx->vpnl);
+	if (ret)
+		goto idle_vpnl;
+
+	usleep_range(5000, 5100);
+	gpiod_set_value_cansleep(ctx->enable_gpio, 1);
+	usleep_range(5000, 5100);
+
+	return 0;
+
+idle_vpnl:
+	regulator_set_load(ctx->vpnl, 0);
+disable_vddi:
+	regulator_disable(ctx->vddi);
+idle_vddi:
+	regulator_set_load(ctx->vddi, 80);
+	return dev_err_probe(panel->dev, ret, "panel power up failed\n");
+}
+
+/* Reset and send DCS only once the host has enabled the link. */
+static int sw43103_enable(struct drm_panel *panel)
+{
+	struct sw43103 *ctx = to_sw43103(panel);
+	int ret;
+
+	if (!panel->prepared)
+		return -EIO;
+
+	mutex_lock(&ctx->lock);
+	if (ctx->retained) {
+		ctx->retained = false;
+		ret = mipi_dsi_dcs_set_display_on(ctx->dsi);
+		if (!ret) {
+			msleep(20);
+			goto done;
+		}
+	}
+
+	sw43103_reset(ctx);
+	ret = sw43103_program(ctx);
+	if (ret) {
+		dev_err(panel->dev, "panel initialization failed: %d\n", ret);
+		sw43103_reset_off(ctx);
+	}
+done:
+	ctx->active = !ret;
+	ctx->lp_mode = 0;
+	mutex_unlock(&ctx->lock);
+
 	return ret;
+}
+
+static int sw43103_disable(struct drm_panel *panel)
+{
+	struct sw43103 *ctx = to_sw43103(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	mutex_lock(&ctx->lock);
+	ctx->active = false;
+	if (READ_ONCE(keep_power) && !ctx->shutting_down && !ctx->lp_mode &&
+	    !mipi_dsi_dcs_set_display_off(ctx->dsi)) {
+		msleep(20);
+		ctx->retained = true;
+		goto done;
+	}
+
+	/* SW43103 PV OFF table, including the exit from partial mode. */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_ENTER_NORMAL_MODE);
+	mipi_dsi_msleep(&dsi_ctx, 70);
+	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+	msleep(70);
+	if (dsi_ctx.accum_err)
+		dev_warn(panel->dev, "panel sleep failed: %d\n", dsi_ctx.accum_err);
+
+	/* Still assert reset on a failed DCS transaction. */
+	sw43103_reset_off(ctx);
+	ctx->lp_mode = 0;
+done:
+	mutex_unlock(&ctx->lock);
+
+	return 0;
 }
 
 static int sw43103_unprepare(struct drm_panel *panel)
 {
 	struct sw43103 *ctx = to_sw43103(panel);
-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_ENTER_NORMAL_MODE);
-	mipi_dsi_msleep(&dsi_ctx, 70);
-	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
-	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 70);
-	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
-	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	if (!ctx->retained)
+		sw43103_power_off(ctx);
 
-	return dsi_ctx.accum_err;
+	return 0;
 }
 
 static const struct drm_display_mode sw43103_mode = {
@@ -174,18 +284,102 @@ static int sw43103_get_modes(struct drm_panel *panel,
 
 static int sw43103_backlight_update_status(struct backlight_device *bl)
 {
-	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct sw43103 *ctx = bl_get_data(bl);
 	u16 brightness = backlight_get_brightness(bl);
+	int ret = 0;
 
-	return mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+	mutex_lock(&ctx->lock);
+	if (ctx->active)
+		ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness);
+	mutex_unlock(&ctx->lock);
+
+	return ret;
 }
 
 static const struct backlight_ops sw43103_backlight_ops = {
 	.update_status = sw43103_backlight_update_status,
 };
 
+/*
+ * The timelm DSI driver maps both Doze states to the PV panel's LP2
+ * table. Only send the DCS transition on entry or exit. The compositor
+ * must supply the content and brightness while the output is active.
+ */
+static ssize_t low_power_mode_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct sw43103 *ctx = dev_get_drvdata(dev);
+	unsigned int mode;
+
+	mutex_lock(&ctx->lock);
+	mode = ctx->lp_mode;
+	mutex_unlock(&ctx->lock);
+
+	return sysfs_emit(buf, "%u\n", mode);
+}
+
+static ssize_t low_power_mode_store(struct device *dev,
+				    struct device_attribute *attr,
+				    const char *buf, size_t count)
+{
+	struct sw43103 *ctx = dev_get_drvdata(dev);
+	unsigned int mode;
+	int ret;
+
+	ret = kstrtouint(buf, 10, &mode);
+	if (ret || mode > 2)
+		return -EINVAL;
+
+	mutex_lock(&ctx->lock);
+	if (!ctx->active) {
+		ret = -EHOSTDOWN;
+		goto out;
+	}
+
+	if (!!mode != !!ctx->lp_mode) {
+		u8 cmd = mode ? MIPI_DCS_ENTER_PARTIAL_MODE : MIPI_DCS_ENTER_NORMAL_MODE;
+
+		ret = mipi_dsi_dcs_write(ctx->dsi, cmd, NULL, 0);
+		if (ret < 0)
+			goto out;
+	}
+	ctx->lp_mode = mode;
+out:
+	mutex_unlock(&ctx->lock);
+
+	return ret < 0 ? ret : count;
+}
+static DEVICE_ATTR_RW(low_power_mode);
+
+static ssize_t dcs_power_mode_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct sw43103 *ctx = dev_get_drvdata(dev);
+	int ret = -EHOSTDOWN;
+	u8 mode;
+
+	mutex_lock(&ctx->lock);
+	if (ctx->active)
+		ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &mode);
+	mutex_unlock(&ctx->lock);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "0x%02x\n", mode);
+}
+static DEVICE_ATTR_RO(dcs_power_mode);
+
+static struct attribute *sw43103_attrs[] = {
+	&dev_attr_low_power_mode.attr,
+	&dev_attr_dcs_power_mode.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(sw43103);
+
 static const struct drm_panel_funcs sw43103_panel_funcs = {
 	.prepare = sw43103_prepare,
+	.enable = sw43103_enable,
+	.disable = sw43103_disable,
 	.unprepare = sw43103_unprepare,
 	.get_modes = sw43103_get_modes,
 };
@@ -207,11 +401,22 @@ static int sw43103_probe(struct mipi_dsi_device *dsi)
 		return PTR_ERR(ctx);
 
 	ctx->dsi = dsi;
-	ctx->supplies[0].supply = "vddi";
-	ctx->supplies[1].supply = "vpnl";
-	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	mutex_init(&ctx->lock);
+	ctx->vddi = devm_regulator_get(dev, "vddi");
+	if (IS_ERR(ctx->vddi))
+		return dev_err_probe(dev, PTR_ERR(ctx->vddi), "failed to get VDDI\n");
+
+	ctx->vpnl = devm_regulator_get(dev, "vpnl");
+	if (IS_ERR(ctx->vpnl))
+		return dev_err_probe(dev, PTR_ERR(ctx->vpnl), "failed to get VPNL\n");
+
+	ret = regulator_set_voltage(ctx->vddi, 1800000, 1800000);
 	if (ret)
-		return dev_err_probe(dev, ret, "failed to get panel supplies\n");
+		return dev_err_probe(dev, ret, "failed to set VDDI\n");
+
+	ret = regulator_set_voltage(ctx->vpnl, 3000000, 3000000);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to set VPNL\n");
 
 	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->reset_gpio))
@@ -222,7 +427,7 @@ static int sw43103_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, PTR_ERR(ctx->enable_gpio), "failed to get enable GPIO\n");
 
 	ctx->panel.backlight = devm_backlight_device_register(dev, dev_name(dev), dev,
-							     dsi, &sw43103_backlight_ops,
+							     ctx, &sw43103_backlight_ops,
 							     &props);
 	if (IS_ERR(ctx->panel.backlight))
 		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
@@ -240,10 +445,20 @@ static int sw43103_probe(struct mipi_dsi_device *dsi)
 	ctx->dsc.bits_per_component = 8;
 	ctx->dsc.bits_per_pixel = 8 << 4;
 	ctx->dsc.block_pred_enable = true;
+	/*
+	 * For 8 bpc / 8 bpp the SCR1 ranges match the 4:4:4 rate table.
+	 * Timelm specifies a first-line BPG offset of 15 instead of 12.
+	 * The wire protocol remains DSC 1.1.
+	 */
+	ret = drm_dsc_setup_rc_params(&ctx->dsc, DRM_DSC_1_2_444);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to set DSC RC parameters\n");
+
+	ctx->dsc.first_line_bpg_offset = 15;
+	dsi->dsc_rc_params_supplied = true;
 	dsi->dsc = &ctx->dsc;
 	dsi->dsc_slice_per_pkt = 2;
 
-	ctx->panel.prepare_prev_first = true;
 	drm_panel_add(&ctx->panel);
 	mipi_dsi_set_drvdata(dsi, ctx);
 
@@ -254,10 +469,28 @@ static int sw43103_probe(struct mipi_dsi_device *dsi)
 	return ret;
 }
 
+static void sw43103_shutdown(struct mipi_dsi_device *dsi)
+{
+	struct sw43103 *ctx = mipi_dsi_get_drvdata(dsi);
+
+	ctx->shutting_down = true;
+	if (ctx->retained) {
+		/* The DSI host has already stopped. */
+		ctx->retained = false;
+		sw43103_reset_off(ctx);
+		sw43103_power_off(ctx);
+	} else if (ctx->panel.prepared) {
+		if (ctx->panel.enabled)
+			drm_panel_disable(&ctx->panel);
+		drm_panel_unprepare(&ctx->panel);
+	}
+}
+
 static void sw43103_remove(struct mipi_dsi_device *dsi)
 {
 	struct sw43103 *ctx = mipi_dsi_get_drvdata(dsi);
 
+	sw43103_shutdown(dsi);
 	mipi_dsi_detach(dsi);
 	drm_panel_remove(&ctx->panel);
 }
@@ -271,9 +504,11 @@ MODULE_DEVICE_TABLE(of, sw43103_of_match);
 static struct mipi_dsi_driver sw43103_driver = {
 	.probe = sw43103_probe,
 	.remove = sw43103_remove,
+	.shutdown = sw43103_shutdown,
 	.driver = {
 		.name = "panel-lg-sw43103",
 		.of_match_table = sw43103_of_match,
+		.dev_groups = sw43103_groups,
 	},
 };
 module_mipi_dsi_driver(sw43103_driver);

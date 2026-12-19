@@ -167,6 +167,7 @@ struct msm_dsi_host {
 	struct drm_display_mode *mode;
 	struct drm_dsc_config *dsc;
 	unsigned int dsc_slice_per_pkt;
+	bool dsc_rc_params_supplied;
 
 	/* connected device info */
 	unsigned int channel;
@@ -1710,6 +1711,7 @@ static int dsi_host_attach(struct mipi_dsi_host *host,
 	msm_host->mode_flags = dsi->mode_flags;
 	if (dsi->dsc) {
 		msm_host->dsc = dsi->dsc;
+		msm_host->dsc_rc_params_supplied = dsi->dsc_rc_params_supplied;
 		msm_host->dsc_slice_per_pkt = dsi->dsc_slice_per_pkt;
 		/* for backwards compatibility, assume 1 if not set */
 		if (!msm_host->dsc_slice_per_pkt)
@@ -1894,11 +1896,13 @@ static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc
 	drm_dsc_set_const_params(dsc);
 	drm_dsc_set_rc_buf_thresh(dsc);
 
-	/* DPU supports only pre-SCR panels */
-	ret = drm_dsc_setup_rc_params(dsc, DRM_DSC_1_1_PRE_SCR);
-	if (ret) {
-		DRM_DEV_ERROR(&msm_host->pdev->dev, "could not find DSC RC parameters\n");
-		return ret;
+	/* Preserve panel-specified RC parameters for both the DPU and PPS. */
+	if (!msm_host->dsc_rc_params_supplied) {
+		ret = drm_dsc_setup_rc_params(dsc, DRM_DSC_1_1_PRE_SCR);
+		if (ret) {
+			DRM_DEV_ERROR(&msm_host->pdev->dev, "could not find DSC RC parameters\n");
+			return ret;
+		}
 	}
 
 	dsc->initial_scale_value = drm_dsc_initial_scale_value(dsc);

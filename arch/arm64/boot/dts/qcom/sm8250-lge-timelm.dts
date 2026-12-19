@@ -147,7 +147,7 @@
 	/*
 	 * Lineage gpio-keys (kona-timelm_lao_com-misc.dtsi):
 	 *   vol_up  -> pm8150 GPIO6
-	 *   hot1    -> pm8150 GPIO1 (side/fingerprint assist key)
+	 *   hot1    -> pm8150 GPIO1 (dedicated assistant key)
 	 * Volume Down via PON RESIN.
 	 */
 	gpio_keys: gpio-keys {
@@ -166,8 +166,8 @@
 		};
 
 		key-hot1 {
-			label = "Hot1";
-			linux,code = <KEY_HOME>;
+			label = "Screenshot";
+			linux,code = <KEY_SYSRQ>;
 			gpios = <&pm8150_gpios 1 GPIO_ACTIVE_LOW>;
 			debounce-interval = <15>;
 			linux,can-disable;

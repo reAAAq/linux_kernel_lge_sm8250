@@ -182,6 +182,8 @@ struct mipi_dsi_device_info {
  * legacy drivers
  * @dsc: panel/bridge DSC pps payload to be sent
  * @dsc_slice_per_pkt: number of DSC slices to be sent as in a single packet
+ * @dsc_rc_params_supplied: panel supplied the DSC rate control parameters
+ * normally selected by drm_dsc_setup_rc_params()
  */
 struct mipi_dsi_device {
 	struct mipi_dsi_host *host;
@@ -197,6 +199,7 @@ struct mipi_dsi_device {
 	unsigned long lp_rate;
 	struct drm_dsc_config *dsc;
 	unsigned int dsc_slice_per_pkt;
+	bool dsc_rc_params_supplied;
 };
 
 /**
