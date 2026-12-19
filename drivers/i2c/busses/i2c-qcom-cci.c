@@ -503,10 +503,17 @@ static int __maybe_unused cci_suspend(struct device *dev)
 
 static int __maybe_unused cci_resume(struct device *dev)
 {
-	cci_resume_runtime(dev);
-	pm_request_autosuspend(dev);
+	int ret;
 
-	return 0;
+	/* Match cci_suspend(): an idle controller's power domain may be off. */
+	if (pm_runtime_suspended(dev))
+		return 0;
+
+	ret = cci_resume_runtime(dev);
+	if (!ret)
+		pm_request_autosuspend(dev);
+
+	return ret;
 }
 
 static const struct dev_pm_ops qcom_cci_pm = {
