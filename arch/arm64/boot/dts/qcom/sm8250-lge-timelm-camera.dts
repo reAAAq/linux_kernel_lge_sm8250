@@ -1,0 +1,3 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#include "sm8250-lge-timelm.dts"
+#include "sm8250-lge-timelm-wide.dtsi"

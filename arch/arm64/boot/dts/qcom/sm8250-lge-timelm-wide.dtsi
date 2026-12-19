@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/* V60 rear wide S5K3M5, verified on timelm rev 1.02 with colour bars.
+ * Do not enable the adjacent time-of-flight illumination rail.
+ */
+#include <dt-bindings/media/video-interfaces.h>
+
+/ {
+	cam_wide_io: regulator-camera-wide-io {
+		compatible = "regulator-fixed";
+		regulator-name = "camera_rear_wide_tof_io_ldo";
+		gpio = <&tlmm 98 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <135>;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+	};
+
+	cam_wide_analog: regulator-camera-wide-analog {
+		compatible = "regulator-fixed";
+		regulator-name = "camera_rear_w_avdd_ldo";
+		vin-supply = <&vreg_bob>;
+		gpio = <&pm8150l_gpios 5 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <135>;
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+	};
+};
+
+&tlmm {
+	cam_mclk1: cam-mclk1-state {
+		pins = "gpio95";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c1 {
+	clock-frequency = <400000>;
+
+	camera@10 {
+		compatible = "samsung,s5k3m5";
+		reg = <0x10>;
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <24000000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_mclk1>;
+		reset-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
+		vdda-supply = <&cam_wide_analog>;
+		vddio-supply = <&cam_wide_io>;
+
+		port {
+			wide_sensor_out: endpoint {
+				remote-endpoint = <&wide_csi_in>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <602500000>;
+			};
+		};
+	};
+};
+
+&camss {
+	ports {
+		port@1 {
+			wide_csi_in: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&wide_sensor_out>;
+			};
+		};
+	};
+};
