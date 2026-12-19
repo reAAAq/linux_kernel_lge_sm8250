@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/* Integrated camera, Type-C, DP and accessory detection. */
+#include "sm8250-lge-timelm-usb-c.dts"
+#include "sm8250-lge-timelm-wide.dtsi"
