@@ -547,8 +547,31 @@
 	status = "disabled";
 };
 
+&i2c15 {
+	tfa_left: amplifier@34 {
+		compatible = "nxp,tfa9878";
+		reg = <0x34>;
+		reset-gpios = <&tlmm 99 GPIO_ACTIVE_LOW>;
+		nxp,tdm-slot = <0>;
+		sound-name-prefix = "Left";
+		#sound-dai-cells = <0>;
+	};
+
+	tfa_right: amplifier@35 {
+		compatible = "nxp,tfa9878";
+		reg = <0x35>;
+		nxp,tdm-slot = <1>;
+		sound-name-prefix = "Right";
+		#sound-dai-cells = <0>;
+	};
+};
 
 &q6afedai {
+	dai@16 {
+		reg = <PRIMARY_MI2S_RX>;
+		qcom,sd-lines = <1>;
+	};
+
 	dai@113 {
 		reg = <RX_CODEC_DMA_RX_0>;
 	};
@@ -575,6 +598,8 @@
 &sound {
 	compatible = "qcom,sm8250-sndcard";
 	model = "LG-V60";
+	pinctrl-names = "default";
+	pinctrl-0 = <&pri_mi2s_active>;
 	audio-routing =
 		"IN1_HPHL", "HPHL_OUT",
 		"IN2_HPHR", "HPHR_OUT",
@@ -599,6 +624,19 @@
 		link-name = "MultiMedia2";
 		cpu {
 			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	speaker-dai-link {
+		link-name = "Speaker Playback";
+		cpu {
+			sound-dai = <&q6afedai PRIMARY_MI2S_RX>;
+		};
+		codec {
+			sound-dai = <&tfa_left>, <&tfa_right>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
 		};
 	};
 
