@@ -8,6 +8,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/err.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/mfd/syscon.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
@@ -183,6 +184,8 @@ struct msm_dsi_host {
 	bool cphy_mode;
 
 	u32 dma_cmd_ctrl_restore;
+	bool wait_for_dbv_idle;
+	bool dbv_xfer;
 
 	bool registered;
 	bool power_on;
@@ -1426,6 +1429,15 @@ int dsi_dma_base_get_v2(struct msm_dsi_host *msm_host, uint64_t *dma_base)
 	return 0;
 }
 
+static int dsi_wait_for_mdp_idle(struct msm_dsi_host *msm_host)
+{
+	u32 status;
+
+	return read_poll_timeout(dsi_read, status,
+				 !(status & DSI_STATUS0_CMD_MODE_MDP_BUSY),
+				 50, 35000, false, msm_host, REG_DSI_STATUS0);
+}
+
 static int dsi_cmd_dma_tx(struct msm_dsi_host *msm_host, int len)
 {
 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
@@ -1442,6 +1454,13 @@ static int dsi_cmd_dma_tx(struct msm_dsi_host *msm_host, int len)
 	reinit_completion(&msm_host->dma_comp);
 
 	dsi_wait4video_eng_busy(msm_host);
+
+	/* The display engine can start another frame while we map the packet. */
+	if (msm_host->dbv_xfer) {
+		ret = dsi_wait_for_mdp_idle(msm_host);
+		if (ret)
+			return ret;
+	}
 
 	triggered = msm_dsi_manager_cmd_xfer_trigger(
 						msm_host->id, dma_base, len);
@@ -1620,6 +1639,10 @@ static void dsi_fifo_status(struct msm_dsi_host *msm_host)
 
 	/* fifo underflow, overflow */
 	if (status) {
+		if (msm_host->wait_for_dbv_idle)
+			dev_warn_ratelimited(&msm_host->pdev->dev,
+					     "DSI FIFO %#x status %#x\n", status,
+					     dsi_read(msm_host, REG_DSI_STATUS0));
 		dsi_write(msm_host, REG_DSI_FIFO_STATUS, status);
 		msm_host->err_work_state |= DSI_ERR_STATE_FIFO;
 		if (status & DSI_FIFO_STATUS_CMD_MDP_FIFO_UNDERFLOW)
@@ -1709,6 +1732,7 @@ static int dsi_host_attach(struct mipi_dsi_host *host,
 	msm_host->lanes = dsi->lanes;
 	msm_host->format = dsi->format;
 	msm_host->mode_flags = dsi->mode_flags;
+	msm_host->wait_for_dbv_idle = of_device_is_compatible(dsi->dev.of_node, "lg,sw43103");
 	if (dsi->dsc) {
 		msm_host->dsc = dsi->dsc;
 		msm_host->dsc_rc_params_supplied = dsi->dsc_rc_params_supplied;
@@ -2157,6 +2181,27 @@ int msm_dsi_host_xfer_prepare(struct mipi_dsi_host *host,
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
+	int ret;
+
+	/*
+	 * On the SW43103, BLOCK_DMA_WITHIN_FRAME gates the trigger but does
+	 * not protect link rate or controller changes during a DSC burst.
+	 * The active command-mode host already holds its PM and clock votes.
+	 * Leave those and DSI_CTRL alone for live Write Display Brightness.
+	 */
+	if (msm_host->wait_for_dbv_idle && msm_host->enabled &&
+	    msg->type == MIPI_DSI_DCS_LONG_WRITE && msg->tx_len == 3 &&
+	    *(const u8 *)msg->tx_buf == MIPI_DCS_SET_DISPLAY_BRIGHTNESS) {
+		ret = dsi_wait_for_mdp_idle(msm_host);
+		if (ret)
+			return ret;
+
+		msm_host->dbv_xfer = true;
+		if (!(msg->flags & MIPI_DSI_MSG_USE_LPM))
+			dsi_set_tx_power_mode(0, msm_host);
+		dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_DMA_DONE, 1);
+		return 0;
+	}
 
 	/* TODO: make sure dsi_cmd_mdp is idle.
 	 * Since DSI6G v1.2.0, we can set DSI_TRIG_CTRL.BLOCK_DMA_WITHIN_FRAME
@@ -2194,6 +2239,12 @@ void msm_dsi_host_xfer_restore(struct mipi_dsi_host *host,
 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
 
 	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_CMD_DMA_DONE, 0);
+	if (msm_host->dbv_xfer) {
+		if (!(msg->flags & MIPI_DSI_MSG_USE_LPM))
+			dsi_set_tx_power_mode(1, msm_host);
+		msm_host->dbv_xfer = false;
+		return;
+	}
 	dsi_write(msm_host, REG_DSI_CTRL, msm_host->dma_cmd_ctrl_restore);
 
 	if (!(msg->flags & MIPI_DSI_MSG_USE_LPM))
