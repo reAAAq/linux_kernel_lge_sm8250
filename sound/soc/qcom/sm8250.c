@@ -112,7 +112,9 @@ end:
 
 static bool sm8250_wide_mi2s(struct snd_soc_pcm_runtime *rtd)
 {
-	return snd_soc_rtd_to_cpu(rtd, 0)->id == PRIMARY_MI2S_RX &&
+	unsigned int id = snd_soc_rtd_to_cpu(rtd, 0)->id;
+
+	return (id == PRIMARY_MI2S_RX || id == TERTIARY_MI2S_RX) &&
 	       of_machine_is_compatible("lge,timelm");
 }
 
@@ -168,9 +170,11 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		break;
 	case TERTIARY_MI2S_RX:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
-		snd_soc_dai_set_sysclk(cpu_dai,
-			Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,
-			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
+		ret = snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,
+					     sm8250_wide_mi2s(rtd) ? 3072000 : MI2S_BCLK_RATE,
+					     SNDRV_PCM_STREAM_PLAYBACK);
+		if (ret)
+			return ret;
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
 		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
 		break;
@@ -252,9 +256,28 @@ static int sm8250_snd_hw_free(struct snd_pcm_substream *substream)
 	return qcom_snd_sdw_hw_free(substream, &data->stream_prepared[cpu_dai->id]);
 }
 
+static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu = snd_soc_rtd_to_cpu(rtd, 0);
+	int clk_id, ret;
+
+	if (!sm8250_wide_mi2s(rtd)) {
+		qcom_snd_sdw_shutdown(substream);
+		return;
+	}
+
+	/* AFE port stop does not release an explicit LPASS bit clock vote. */
+	clk_id = cpu->id == PRIMARY_MI2S_RX ? Q6AFE_LPASS_CLK_ID_PRI_MI2S_IBIT :
+					     Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT;
+	ret = snd_soc_dai_set_sysclk(cpu, clk_id, 0, SNDRV_PCM_STREAM_PLAYBACK);
+	if (ret)
+		dev_warn_ratelimited(cpu->dev, "Failed to stop MI2S clock: %d\n", ret);
+}
+
 static const struct snd_soc_ops sm8250_be_ops = {
 	.startup = sm8250_snd_startup,
-	.shutdown = qcom_snd_sdw_shutdown,
+	.shutdown = sm8250_snd_shutdown,
 	.hw_params = sm8250_snd_hw_params,
 	.hw_free = sm8250_snd_hw_free,
 	.prepare = sm8250_snd_prepare,
