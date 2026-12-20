@@ -6,6 +6,44 @@
 #ifndef __LPASS_MACRO_COMMON_H__
 #define __LPASS_MACRO_COMMON_H__
 
+#include <linux/clk.h>
+#include <linux/of.h>
+#include <linux/pm_runtime.h>
+
+/* Drop the persistent ADSP hardware votes after the last register access. */
+static inline int lpass_macro_sleep(struct device *dev, struct clk *macro,
+				    struct clk *dcodec)
+{
+	int ret;
+
+	if (!of_machine_is_compatible("lge,timelm"))
+		return 0;
+	ret = pm_runtime_force_suspend(dev);
+	if (ret)
+		return ret;
+	clk_disable_unprepare(dcodec);
+	clk_disable_unprepare(macro);
+	return 0;
+}
+
+static inline int lpass_macro_wake(struct device *dev, struct clk *macro,
+				   struct clk *dcodec)
+{
+	int ret;
+
+	if (!of_machine_is_compatible("lge,timelm"))
+		return 0;
+	ret = clk_prepare_enable(macro);
+	if (ret)
+		return ret;
+	ret = clk_prepare_enable(dcodec);
+	if (ret) {
+		clk_disable_unprepare(macro);
+		return ret;
+	}
+	return pm_runtime_force_resume(dev);
+}
+
 /* NPL clock is expected */
 #define LPASS_MACRO_FLAG_HAS_NPL_CLOCK		BIT(0)
 /* The soundwire block should be internally reset at probe */

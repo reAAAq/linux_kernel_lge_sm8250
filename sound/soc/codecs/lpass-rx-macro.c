@@ -4014,7 +4014,22 @@ err_npl:
 	return ret;
 }
 
+static int rx_macro_suspend(struct device *dev)
+{
+	struct rx_macro *rx = dev_get_drvdata(dev);
+
+	return lpass_macro_sleep(dev, rx->macro, rx->dcodec);
+}
+
+static int rx_macro_resume(struct device *dev)
+{
+	struct rx_macro *rx = dev_get_drvdata(dev);
+
+	return lpass_macro_wake(dev, rx->macro, rx->dcodec);
+}
+
 static const struct dev_pm_ops rx_macro_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(rx_macro_suspend, rx_macro_resume)
 	RUNTIME_PM_OPS(rx_macro_runtime_suspend, rx_macro_runtime_resume, NULL)
 };
 

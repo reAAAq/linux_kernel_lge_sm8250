@@ -2448,7 +2448,22 @@ err_npl:
 	return ret;
 }
 
+static int tx_macro_suspend(struct device *dev)
+{
+	struct tx_macro *tx = dev_get_drvdata(dev);
+
+	return lpass_macro_sleep(dev, tx->macro, tx->dcodec);
+}
+
+static int tx_macro_resume(struct device *dev)
+{
+	struct tx_macro *tx = dev_get_drvdata(dev);
+
+	return lpass_macro_wake(dev, tx->macro, tx->dcodec);
+}
+
 static const struct dev_pm_ops tx_macro_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(tx_macro_suspend, tx_macro_resume)
 	RUNTIME_PM_OPS(tx_macro_runtime_suspend, tx_macro_runtime_resume, NULL)
 };
 
