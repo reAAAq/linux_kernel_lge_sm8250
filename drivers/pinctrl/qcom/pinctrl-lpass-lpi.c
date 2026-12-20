@@ -458,6 +458,29 @@ err_pinctrl:
 	return ret;
 }
 
+static int lpi_pinctrl_suspend(struct device *dev)
+{
+	struct lpi_pinctrl *pctrl = dev_get_drvdata(dev);
+
+	if (of_machine_is_compatible("lge,timelm"))
+		clk_bulk_disable_unprepare(MAX_LPI_NUM_CLKS, pctrl->clks);
+	return 0;
+}
+
+static int lpi_pinctrl_resume(struct device *dev)
+{
+	struct lpi_pinctrl *pctrl = dev_get_drvdata(dev);
+
+	if (!of_machine_is_compatible("lge,timelm"))
+		return 0;
+	return clk_bulk_prepare_enable(MAX_LPI_NUM_CLKS, pctrl->clks);
+}
+
+const struct dev_pm_ops lpi_pinctrl_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(lpi_pinctrl_suspend, lpi_pinctrl_resume)
+};
+EXPORT_SYMBOL_GPL(lpi_pinctrl_pm_ops);
+
 int lpi_pinctrl_probe(struct platform_device *pdev)
 {
 	const struct lpi_pinctrl_variant_data *data;
