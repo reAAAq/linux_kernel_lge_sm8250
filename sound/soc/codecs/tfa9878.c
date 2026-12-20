@@ -5,10 +5,12 @@
  * unlock the device, change calibration or write protected registers.
  */
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/regmap.h>
+#include <linux/workqueue.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
 
@@ -21,7 +23,16 @@
 #define TFA_REV		0x03
 #define TFA_STATUS	0x10
 #define TFA_CLKS	BIT(6)
+#define TFA_OTDS	BIT(2)
+#define TFA_OCDS	BIT(3)
+#define TFA_UVDS	BIT(4)
+#define TFA_MANALARM	BIT(5)
+#define TFA_NOCLK	BIT(8)
+#define TFA_BODNOK	BIT(9)
 #define TFA_TDMERR	BIT(10)
+#define TFA_OK		(TFA_CLKS | TFA_OTDS | TFA_UVDS)
+#define TFA_FAULT	(TFA_OCDS | TFA_MANALARM | TFA_NOCLK | TFA_BODNOK | TFA_TDMERR)
+#define TFA_OVDS	BIT(8)
 #define TFA_STATE	0x13
 #define TFA_OPERATING	BIT(15)
 #define TFA_LEVEL	0x52
@@ -32,6 +43,7 @@
 
 struct tfa9878 {
 	struct regmap *map;
+	struct delayed_work monitor;
 	u32 slot;
 };
 
@@ -49,6 +61,46 @@ static int tfa9878_off(struct tfa9878 *tfa)
 	return err;
 }
 
+static int tfa9878_health(struct tfa9878 *tfa)
+{
+	unsigned int status, state;
+	int ret;
+
+	ret = regmap_read(tfa->map, TFA_STATUS, &status);
+	if (ret)
+		return ret;
+	ret = regmap_read(tfa->map, TFA_STATE, &state);
+	if (ret)
+		return ret;
+
+	/* OTDS, UVDS and OVDS read high in normal operation on N1A1. */
+	if ((status & (TFA_OK | TFA_FAULT)) != TFA_OK ||
+	    (state & (TFA_OPERATING | TFA_OVDS)) != (TFA_OPERATING | TFA_OVDS)) {
+		dev_err_ratelimited(regmap_get_device(tfa->map),
+				    "Fault: status %#x state %#x\n", status, state);
+		return -EIO;
+	}
+	return 0;
+}
+
+static void tfa9878_monitor(struct work_struct *work)
+{
+	struct tfa9878 *tfa = container_of(to_delayed_work(work),
+					  struct tfa9878, monitor);
+	int ret;
+
+	ret = tfa9878_health(tfa);
+	if (ret) {
+		/* Leave this channel off until the next explicit unmute. */
+		int err = tfa9878_off(tfa);
+
+		dev_err_ratelimited(regmap_get_device(tfa->map),
+				    "Playback fault %d, shutdown result %d\n", ret, err);
+		return;
+	}
+	schedule_delayed_work(&tfa->monitor, msecs_to_jiffies(100));
+}
+
 static int tfa9878_mute(struct snd_soc_dai *dai, int mute, int direction)
 {
 	struct tfa9878 *tfa = snd_soc_component_get_drvdata(dai->component);
@@ -56,6 +108,7 @@ static int tfa9878_mute(struct snd_soc_dai *dai, int mute, int direction)
 	unsigned int status;
 	int ret;
 
+	cancel_delayed_work_sync(&tfa->monitor);
 	if (mute)
 		return tfa9878_off(tfa);
 
@@ -77,17 +130,15 @@ static int tfa9878_mute(struct snd_soc_dai *dai, int mute, int direction)
 				       status & TFA_OPERATING, 1000, 50000);
 	if (ret)
 		goto stop;
-	ret = regmap_read(map, TFA_STATUS, &status);
+	ret = tfa9878_health(tfa);
 	if (ret)
 		goto stop;
-	if ((status & (TFA_CLKS | TFA_TDMERR)) != TFA_CLKS) {
-		ret = -EIO;
-		goto stop;
-	}
 	/* Limit gain to 16 steps, far below the 0xc3 factory music setting. */
 	ret = regmap_update_bits(map, TFA_LEVEL, TFA_GAIN, 16 << 5);
-	if (!ret)
+	if (!ret) {
+		schedule_delayed_work(&tfa->monitor, msecs_to_jiffies(100));
 		return 0;
+	}
 stop:
 	tfa9878_off(tfa);
 	dev_err_ratelimited(dai->dev, "Amplifier startup failed: %d\n", ret);
@@ -128,6 +179,7 @@ static int tfa9878_hw_params(struct snd_pcm_substream *substream,
 	    params_format(params) != SNDRV_PCM_FORMAT_S24_LE)
 		return -EINVAL;
 
+	cancel_delayed_work_sync(&tfa->monitor);
 	ret = tfa9878_off(tfa);
 	if (ret)
 		return ret;
@@ -196,7 +248,10 @@ static const struct regmap_config tfa9878_regmap = {
 
 static void tfa9878_shutdown(struct i2c_client *client)
 {
-	tfa9878_off(i2c_get_clientdata(client));
+	struct tfa9878 *tfa = i2c_get_clientdata(client);
+
+	cancel_delayed_work_sync(&tfa->monitor);
+	tfa9878_off(tfa);
 }
 
 static int tfa9878_probe(struct i2c_client *client)
@@ -220,6 +275,9 @@ static int tfa9878_probe(struct i2c_client *client)
 	tfa->map = devm_regmap_init_i2c(client, &tfa9878_regmap);
 	if (IS_ERR(tfa->map))
 		return PTR_ERR(tfa->map);
+	ret = devm_delayed_work_autocancel(dev, &tfa->monitor, tfa9878_monitor);
+	if (ret)
+		return ret;
 	i2c_set_clientdata(client, tfa);
 	ret = regmap_read(tfa->map, TFA_REV, &rev);
 	if (ret)
@@ -245,6 +303,7 @@ static struct i2c_driver tfa9878_driver = {
 		.of_match_table = tfa9878_of_match,
 	},
 	.probe = tfa9878_probe,
+	.remove = tfa9878_shutdown,
 	.shutdown = tfa9878_shutdown,
 };
 module_i2c_driver(tfa9878_driver);
