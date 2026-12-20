@@ -11,3 +11,64 @@
 	interconnects = <&aggre2_noc MASTER_CRYPTO_CORE_0 QCOM_ICC_TAG_ACTIVE_ONLY
 			 &mc_virt SLAVE_EBI_CH0 QCOM_ICC_TAG_ACTIVE_ONLY>;
 };
+
+/ {
+	cam_main_avdd: regulator-camera-main-analog {
+		compatible = "regulator-fixed";
+		regulator-name = "camera_rear_n_avdd_ldo";
+		vin-supply = <&vreg_bob>;
+		gpio = <&pm8150l_gpios 3 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <135>;
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+	};
+};
+
+&tlmm {
+	main_mclk: cam-mclk0-state {
+		pins = "gpio94";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&cci0_i2c0 {
+	clock-frequency = <400000>;
+
+	camera@3d {
+		compatible = "samsung,s5kgw1";
+		reg = <0x3d>;
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clock-rates = <19200000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&main_mclk>;
+		reset-gpios = <&tlmm 93 GPIO_ACTIVE_LOW>;
+		vdda-supply = <&cam_main_avdd>;
+		vddio-supply = <&vreg_l1c_1p8>;
+		rotation = <90>;
+
+		port {
+			main_sensor_out: endpoint {
+				remote-endpoint = <&main_csi_in>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <2496000000>;
+			};
+		};
+	};
+};
+
+&camss {
+	ports {
+		port@0 {
+			main_csi_in: endpoint {
+				remote-endpoint = <&main_sensor_out>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+			};
+		};
+	};
+};
