@@ -771,6 +771,16 @@ config VIDEO_S5C73M3
 	  This is a V4L2 sensor driver for Samsung S5C73M3
 	  8 Mpixel camera.
 
+config VIDEO_S5KGW1
+	tristate "Samsung S5KGW1 camera"
+	select V4L2_CCI_I2C
+	help
+	  Three-trio C-PHY RAW10 camera. Streaming requires a matching
+	  timelm/s5kgw1.bin module configuration in the firmware directory.
+	  For 1080p also install timelm/s5kgw1-1080.bin. The sensor can
+	  generate internal test patterns for receiver verification.
+	  To build as a module choose M. The module is called s5kgw1.
+
 config VIDEO_S5K3M5
 	tristate "Samsung S5K3M5 sensor support"
 	select V4L2_CCI_I2C
