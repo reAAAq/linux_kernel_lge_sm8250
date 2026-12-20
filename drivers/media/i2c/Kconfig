@@ -771,6 +771,15 @@ config VIDEO_S5C73M3
 	  This is a V4L2 sensor driver for Samsung S5C73M3
 	  8 Mpixel camera.
 
+config VIDEO_IRS2381C
+	tristate "Infineon IRS2381C receiver identification"
+	select V4L2_CCI_I2C
+	help
+	  Read the passive receiver ID without enabling the illuminator.
+	  The receiver is placed back in reset after probing. This does
+	  not provide a stream of depth images or control an IR source.
+	  To build as a module choose M. The module is called irs2381c.
+
 config VIDEO_S5KGW1
 	tristate "Samsung S5KGW1 camera"
 	select V4L2_CCI_I2C
