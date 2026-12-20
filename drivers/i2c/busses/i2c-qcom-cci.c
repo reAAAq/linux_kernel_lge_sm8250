@@ -622,7 +622,13 @@ static int cci_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto error;
 
-	pm_runtime_set_autosuspend_delay(dev, MSEC_PER_SEC);
+	/*
+	 * On timelm the two rear sensors share CCI but use separate
+	 * masters. Reinitialize the bus between lens switches instead
+	 * of retaining stale queue state across a CAMSS power cycle.
+	 */
+	pm_runtime_set_autosuspend_delay(dev, of_machine_is_compatible("lge,timelm") ?
+					60 : MSEC_PER_SEC);
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_set_active(dev);
 	pm_runtime_enable(dev);
