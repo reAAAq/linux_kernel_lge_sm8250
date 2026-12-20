@@ -2,3 +2,12 @@
 /* Integrated camera, Type-C, DP and accessory detection. */
 #include "sm8250-lge-timelm-usb-c.dts"
 #include "sm8250-lge-timelm-wide.dtsi"
+#include <dt-bindings/interconnect/qcom,icc.h>
+
+/* QCE holds its DMA bandwidth for the entire lifetime of the driver.
+ * The AP cannot submit jobs while asleep. Restore the vote on wake.
+ */
+&crypto {
+	interconnects = <&aggre2_noc MASTER_CRYPTO_CORE_0 QCOM_ICC_TAG_ACTIVE_ONLY
+			 &mc_virt SLAVE_EBI_CH0 QCOM_ICC_TAG_ACTIVE_ONLY>;
+};
