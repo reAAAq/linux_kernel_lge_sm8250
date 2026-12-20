@@ -556,7 +556,7 @@ static int csid_set_clock_rates(struct csid_device *csid)
 		    !strcmp(clock->name, "csi1") ||
 		    !strcmp(clock->name, "csi2") ||
 		    !strcmp(clock->name, "csi3")) {
-			u64 min_rate = link_freq / 4;
+			u64 min_rate = csid->phy.cphy ? 0 : link_freq / 4;
 			long rate;
 
 			camss_add_clock_margin(&min_rate);
@@ -589,6 +589,12 @@ static int csid_set_clock_rates(struct csid_device *csid)
 				return ret;
 			}
 		} else if (clock->nfreqs) {
+			/* The parent VFE already selected its rate. Resetting this
+			 * shared clock to 350 MHz here loses the C-PHY bandwidth.
+			 */
+			if (csid->phy.cphy && (!strcmp(clock->name, "vfe0") ||
+					       !strcmp(clock->name, "vfe1")))
+				continue;
 			clk_set_rate(clock->clk, clock->freq[0]);
 		}
 	}
@@ -1276,6 +1282,7 @@ static int csid_link_setup(struct media_entity *entity,
 
 		lane_cfg = &csiphy->cfg.csi2->lane_cfg;
 		csid->phy.lane_cnt = lane_cfg->num_data;
+		csid->phy.cphy = lane_cfg->cphy;
 		csid->phy.lane_assign = csid_get_lane_assign(lane_cfg);
 	}
 	/* Decide which virtual channels to enable based on which source pads are enabled */

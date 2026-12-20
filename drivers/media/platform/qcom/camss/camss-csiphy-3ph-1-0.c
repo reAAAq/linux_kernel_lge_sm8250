@@ -996,6 +996,9 @@ static u8 csiphy_get_lane_mask(struct csiphy_lanes_cfg *lane_cfg)
 	u8 lane_mask;
 	int i;
 
+	if (lane_cfg->cphy)
+		return BIT(1) | BIT(3) | BIT(5);
+
 	lane_mask = CSIPHY_3PH_CMN_CSI_COMMON_CTRL5_CLK_ENABLE;
 
 	for (i = 0; i < lane_cfg->num_data; i++)
@@ -1027,6 +1030,66 @@ static bool csiphy_is_gen2(u32 version)
 	return ret;
 }
 
+/* SM8250 CSIPHY 1.2.1. One C-PHY trio occupies each odd lane.
+ * Analog blocks are spaced by 0x100 and data slices by 0x200.
+ */
+static void csiphy_sm8250_cphy_enable(struct csiphy_device *csiphy, u8 mask)
+{
+	void __iomem *base = csiphy->base;
+	static const struct {
+		u8 offset;
+		u8 value;
+	} slice[] = {
+		{ 0x5c, 0x46 }, { 0x68, 0xa0 }, { 0x04, 0x06 },
+		{ 0x08, 0x00 }, { 0x14, 0x20 },
+		{ 0x50, 0x00 }, { 0x88, 0x00 }, { 0x8c, 0x7f },
+		{ 0x90, 0x7f }, { 0x18, 0x3e }, { 0x1c, 0x41 },
+		{ 0x20, 0x41 }, { 0x24, 0x7f }, { 0x28, 0x00 },
+		{ 0x2c, 0x00 }, { 0x60, 0x02 }, { 0xcc, 0x41 },
+		{ 0xdc, 0x50 },
+	};
+	unsigned int i, j;
+
+	writel(mask, base + 0x814);
+	writel(1, base + 0x818);
+	writel(0x52, base + 0x81c);
+	writel(3, base + 0x800);
+	usleep_range(1000, 1200);
+	writel(0x0e, base + 0x800);
+
+	for (i = 0; i < 3; i++) {
+		void __iomem *ana = base + 0x900 + i * 0x100;
+		void __iomem *lane = base + 0x100 + i * 0x200;
+
+		writel(0, ana + 0x90);
+		writel(0, ana + 0x94);
+		writel(0, ana + 0x98);
+		writel(8, ana + 0x90);
+		writel(8, ana + 0x94);
+		writel(0x1a, ana + 0x98);
+		writel(0xaf, ana + 0x8c);
+		usleep_range(1000, 1200);
+		writel(0x20, lane + 0x0c);
+		for (j = 0; j < ARRAY_SIZE(slice); j++)
+			writel(slice[j].value, lane + slice[j].offset);
+		writel(0x20, ana + 0x84);
+		writel(5, ana + 0x88);
+		writel(0x60, ana + 0x80);
+		writel(0x35, ana + 0xac);
+		writel(1, ana + 0xb0);
+		writel(0x0e, base + 0x800);
+		writel(1, base + 0x884);
+	}
+	for (i = 0; i < 3; i++) {
+		void __iomem *lane = base + 0x100 + i * 0x200;
+
+		writel(0xb2, lane + 0x44);
+		writel(0x33, lane + 0x64);
+		writel(0x1d, lane + 0x6c);
+		writel(3, base + 0x9b4 + i * 0x100);
+	}
+}
+
 static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 				struct csiphy_config *cfg,
 				s64 link_freq, u8 lane_mask)
@@ -1036,6 +1099,12 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 	u8 settle_cnt;
 	u8 val;
 	int i;
+
+	if (c->cphy) {
+		csiphy_sm8250_cphy_enable(csiphy, lane_mask);
+		usleep_range(1000, 1200);
+		goto mask_irqs;
+	}
 
 	settle_cnt = csiphy_settle_cnt_calc(link_freq, csiphy->timer_clk_rate);
 
@@ -1063,6 +1132,7 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 	else
 		csiphy_gen1_config_lanes(csiphy, cfg, settle_cnt);
 
+mask_irqs:
 	/* IRQ_MASK registers - disable all interrupts */
 	for (i = 11; i < 22; i++) {
 		writel_relaxed(0, csiphy->base +

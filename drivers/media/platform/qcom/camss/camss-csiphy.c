@@ -153,7 +153,8 @@ static int csiphy_set_clock_rates(struct csiphy_device *csiphy)
 		struct camss_clock *clock = &csiphy->clock[i];
 
 		if (csiphy->rate_set[i]) {
-			u64 min_rate = link_freq / 4;
+			/* C-PHY has a fixed timer clock on SM8250. */
+			u64 min_rate = csiphy->cfg.csi2->lane_cfg.cphy ? 0 : link_freq / 4;
 			long round_rate;
 
 			camss_add_clock_margin(&min_rate);
@@ -279,6 +280,10 @@ static int csiphy_stream_on(struct csiphy_device *csiphy)
 			"Cannot get CSI2 transmitter's link frequency\n");
 		return -EINVAL;
 	}
+
+	/* Only the first C-PHY speed range is programmed. */
+	if (cfg->csi2->lane_cfg.cphy && link_freq > 2500000000LL)
+		return -ERANGE;
 
 	if (csiphy->base_clk_mux) {
 		val = readl_relaxed(csiphy->base_clk_mux);

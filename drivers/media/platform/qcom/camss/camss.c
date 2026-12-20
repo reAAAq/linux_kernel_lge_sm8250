@@ -4411,11 +4411,17 @@ static int camss_parse_endpoint_node(struct device *dev,
 	if (ret)
 		return ret;
 
-	/*
-	 * Most SoCs support both D-PHY and C-PHY standards, but currently only
-	 * D-PHY is supported in the driver.
-	 */
-	if (vep.bus_type != V4L2_MBUS_CSI2_DPHY) {
+	lncfg->cphy = vep.bus_type == V4L2_MBUS_CSI2_CPHY;
+	if (lncfg->cphy) {
+		/* CSIPHY 1.2.1, full three-trio configuration only. */
+		if (!of_device_is_compatible(dev->of_node, "qcom,sm8250-camss") ||
+		    vep.bus.mipi_csi2.num_data_lanes != 3)
+			return -EINVAL;
+		for (i = 0; i < 3; i++)
+			if (vep.bus.mipi_csi2.data_lanes[i] != i ||
+			    vep.bus.mipi_csi2.lane_polarities[i])
+				return -EINVAL;
+	} else if (vep.bus_type != V4L2_MBUS_CSI2_DPHY) {
 		dev_err(dev, "Unsupported bus type %d\n", vep.bus_type);
 		return -EINVAL;
 	}

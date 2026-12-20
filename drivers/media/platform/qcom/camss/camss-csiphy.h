@@ -34,6 +34,7 @@ struct csiphy_lane {
  */
 struct csiphy_lanes_cfg {
 	int num_data;
+	bool cphy;
 	struct csiphy_lane *data;
 	struct csiphy_lane clk;
 };
