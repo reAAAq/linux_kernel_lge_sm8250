@@ -3,6 +3,7 @@
  * Copyright (c) 2017-2019, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/debugfs.h>
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
@@ -16,6 +17,7 @@
 #include <linux/of_address.h>
 #include <linux/of_irq.h>
 #include <linux/soc/qcom/irq.h>
+#include <linux/seq_file.h>
 #include <linux/spinlock.h>
 #include <linux/slab.h>
 #include <linux/types.h>
@@ -53,6 +55,29 @@ static struct pdc_pin_region *pdc_region;
 static int pdc_region_cnt;
 static unsigned int pdc_version;
 static bool pdc_x1e_quirk;
+
+/* SM8250 APSS PDC profile units 2 and 3 latch the end of power
+ * down and the start of power up, respectively. Times are XO ticks.
+ */
+static int pdc_sleep_show(struct seq_file *s, void *data)
+{
+	u64 stamp[2];
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(stamp); i++) {
+		void __iomem *reg = pdc_base + 0x1200 + (i + 2) * 0x14;
+
+		if (!(readl(reg) & BIT(0))) {
+			seq_puts(s, "No complete power collapse recorded\n");
+			return 0;
+		}
+		stamp[i] = readl(reg + 4) | (u64)readl(reg + 8) << 32;
+	}
+	seq_printf(s, "power_down_end %llu power_up_start %llu duration %llu\n",
+		   stamp[0], stamp[1], stamp[1] > stamp[0] ? stamp[1] - stamp[0] : 0);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(pdc_sleep);
 
 static void pdc_base_reg_write(void __iomem *base, int reg, u32 i, u32 val)
 {
@@ -418,6 +443,9 @@ static int qcom_pdc_probe(struct platform_device *pdev, struct device_node *pare
 	}
 
 	irq_domain_update_bus_token(pdc_domain, DOMAIN_BUS_WAKEUP);
+
+	if (of_machine_is_compatible("lge,timelm"))
+		debugfs_create_file("qcom_pdc_sleep", 0400, NULL, NULL, &pdc_sleep_fops);
 
 	return 0;
 
