@@ -2239,6 +2239,16 @@ config SND_SOC_TDA7419
 	depends on I2C
 	select REGMAP_I2C
 
+config SND_SOC_ES9219
+	tristate "ESS ES9219C headphone DAC"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  PCM stereo playback on ES9219C with a local crystal and internal LDO.
+	  This supports normal-load stereo headphones on LG timelm via the
+	  tertiary MI2S interface at 48 kHz with 32-bit slots.
+	  To build as a module choose M. The module is called es9219.
+
 config SND_SOC_TFA9878
 	tristate "NXP TFA9878 N1A1 stereo amplifier"
 	depends on I2C
