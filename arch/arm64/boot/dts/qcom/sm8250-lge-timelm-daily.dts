@@ -23,11 +23,31 @@
 		regulator-min-microvolt = <2800000>;
 		regulator-max-microvolt = <2800000>;
 	};
+
+	cam_tof_vdd: regulator-camera-tof-digital {
+		compatible = "regulator-fixed";
+		regulator-name = "camera_tof_vdd_ldo";
+		vin-supply = <&vreg_bob>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&tof_vdd_en>;
+		gpio = <&pm8150b_gpios 10 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <135>;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+	};
 };
 
 &tlmm {
 	main_mclk: cam-mclk0-state {
 		pins = "gpio94";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	tof_mclk: cam-mclk3-state {
+		pins = "gpio97";
 		function = "cam_mclk";
 		drive-strength = <2>;
 		bias-disable;
@@ -70,5 +90,38 @@
 				data-lanes = <0 1 2>;
 			};
 		};
+	};
+};
+
+&pm8150b_gpios {
+	tof_vdd_en: tof-vdd-en-state {
+		pins = "gpio10";
+		function = "normal";
+		bias-disable;
+		drive-push-pull;
+		power-source = <0>;
+		output-low;
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c1 {
+	clock-frequency = <400000>;
+
+	/* No illumination supply. Only identify the passive receiver. */
+	camera@3d {
+		compatible = "infineon,irs2381c";
+		reg = <0x3d>;
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clock-rates = <19200000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&tof_mclk>;
+		reset-gpios = <&tlmm 109 GPIO_ACTIVE_LOW>;
+		vddd-supply = <&cam_tof_vdd>;
+		vddio-supply = <&cam_wide_io>;
 	};
 };
