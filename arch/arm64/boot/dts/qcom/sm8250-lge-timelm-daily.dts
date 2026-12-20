@@ -125,3 +125,62 @@
 		vddio-supply = <&cam_wide_io>;
 	};
 };
+
+&i2c15 {
+	hifi_dac: audio-codec@48 {
+		compatible = "ess,es9219c";
+		reg = <0x48>;
+		#sound-dai-cells = <0>;
+		power-gpios = <&pm8150_gpios 10 GPIO_ACTIVE_HIGH>;
+		mode-gpios = <&pm8150_gpios 9 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 22 GPIO_ACTIVE_LOW>;
+		select-gpios = <&tlmm 25 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&tlmm {
+	dac_mi2s: dac-mi2s-state {
+		clock-pins {
+			pins = "gpio133";
+			function = "mi2s2_sck";
+			bias-disable;
+			drive-strength = <8>;
+		};
+		ws-pins {
+			pins = "gpio135";
+			function = "mi2s2_ws";
+			bias-disable;
+			drive-strength = <8>;
+		};
+		data-pins {
+			pins = "gpio137";
+			function = "mi2s2_data1";
+			bias-disable;
+			drive-strength = <8>;
+		};
+	};
+};
+
+&q6afedai {
+	dai@20 {
+		reg = <TERTIARY_MI2S_RX>;
+		qcom,sd-lines = <1>;
+	};
+};
+
+&sound {
+	pinctrl-0 = <&pri_mi2s_active &dac_mi2s>;
+
+	headphones-dai-link {
+		link-name = "TERT_MI2S_RX";
+		cpu {
+			sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+		};
+		codec {
+			sound-dai = <&hifi_dac>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+};
