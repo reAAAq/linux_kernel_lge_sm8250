@@ -918,6 +918,7 @@ static int vfe_match_clock_names(struct vfe_device *vfe,
 		!strcmp(clock->name, vfe_lite_name) ||
 		!strcmp(clock->name, "vfe_lite") ||
 		!strcmp(clock->name, "camnoc_axi") ||
+		!strcmp(clock->name, "camnoc_axi_src") ||
 		!strcmp(clock->name, "camnoc_rt_axi"));
 }
 
@@ -935,6 +936,25 @@ static bool vfe_check_clock_levels(struct camss_clock *clock)
 		if (clock->freq[i])
 			return true;
 	return false;
+}
+
+static u64 vfe_rdi_clock_rate(struct vfe_device *vfe, struct camss_clock *clock,
+			      u64 pixels, u8 bpp)
+{
+	u64 rate = pixels * bpp / 64;
+
+	if (vfe->camss->res->version != CAMSS_8250)
+		return rate;
+
+	/*
+	 * SM8250 has a 32-byte CAMNOC bus. Allow 20% burst overhead
+	 * and a floor of 3 GB/s. The high-rate input requires twice
+	 * the normal RDI clock to keep up with C-PHY bursts.
+	 */
+	if (!strcmp(clock->name, "camnoc_axi_src"))
+		return max_t(u64, div_u64(rate * 3, 10), 112500000);
+
+	return pixels > 1000000000 ? rate * 2 : rate;
 }
 
 /*
@@ -965,7 +985,7 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 			long rate;
 
 			for (j = VFE_LINE_RDI0; j < vfe->res->line_num; j++) {
-				u32 tmp;
+				u64 tmp;
 				u8 bpp;
 
 				if (j == VFE_LINE_PIX) {
@@ -976,7 +996,7 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 					bpp = camss_format_get_bpp(l->formats,
 								   l->nformats,
 								   l->fmt[MSM_VFE_PAD_SINK].code);
-					tmp = pixel_clock[j] * bpp / 64;
+					tmp = vfe_rdi_clock_rate(vfe, clock, pixel_clock[j], bpp);
 				}
 
 				if (min_rate < tmp)
@@ -1046,7 +1066,7 @@ static int vfe_check_clock_rates(struct vfe_device *vfe)
 			unsigned long rate;
 
 			for (j = VFE_LINE_RDI0; j < vfe->res->line_num; j++) {
-				u32 tmp;
+				u64 tmp;
 				u8 bpp;
 
 				if (j == VFE_LINE_PIX) {
@@ -1057,7 +1077,7 @@ static int vfe_check_clock_rates(struct vfe_device *vfe)
 					bpp = camss_format_get_bpp(l->formats,
 								   l->nformats,
 								   l->fmt[MSM_VFE_PAD_SINK].code);
-					tmp = pixel_clock[j] * bpp / 64;
+					tmp = vfe_rdi_clock_rate(vfe, clock, pixel_clock[j], bpp);
 				}
 
 				if (min_rate < tmp)
@@ -1067,8 +1087,11 @@ static int vfe_check_clock_rates(struct vfe_device *vfe)
 			camss_add_clock_margin(&min_rate);
 
 			rate = clk_get_rate(clock->clk);
-			if (rate < min_rate)
+			if (rate < min_rate) {
+				dev_warn(vfe->camss->dev, "%s at %ld below %llu Hz\n",
+					 clock->name, rate, min_rate);
 				return -EBUSY;
+			}
 		}
 	}
 
